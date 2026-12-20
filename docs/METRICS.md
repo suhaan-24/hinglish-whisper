@@ -45,8 +45,12 @@ A note on NFC: `क़` (U+0958) is a Unicode *composition exclusion*, so NFC tu
 | **Script-aware WER** | WER that does not punish writing a correctly heard word in the "other" script. |
 | **Official MUCS WER / T-WER** | The challenge's own scorer, blind test only, for comparison with the MUCS 2021 leaderboard. |
 
-Utterances whose reference is empty after normalisation are skipped and counted, as the official
-MUCS scorer does.
+We skip and count empty references after normalisation. The official scorer
+checks only for empty raw references. For example,
+one prepared blind reference is just `@`. That leaves 4,024 clips for our
+metrics and 4,025 for official scoring in the local CPU check below.
+Missing predictions raise an error. A model that emits no text for a clip
+must supply an empty string, which counts as deletions.
 
 ## Why plain WER is unfair to code-switched speech
 
@@ -61,7 +65,8 @@ transcripts), so no system can know which script the annotator happened to use. 
 1. **Fold spelling variants** in both texts: drop the nukta (नज़र → नजर), and write chandrabindu as anusvara (जहाँ → जहां).
 2. **Align** the words as for normal WER.
 3. For each **substituted pair** in *different scripts*, check whether the two words **sound alike**. If so, count it as correct.
-   Same-script pairs are never forgiven.
+   Only this last step requires different scripts. Step 1 can already make two
+   spellings in the same script identical.
 
 **Sound key.** Each word gets a rough pronunciation key:
 
@@ -85,7 +90,8 @@ which does not install on our stack.
 
 Ground truth comes from `hin2engwords.txt` in the MUCS blind-test package: 1,315 English ↔ Devanagari
 pairs made with Google transliteration plus manual correction. After normalisation all of them are
-one-word pairs; we split them 50/50 with a fixed seed. **The rules were tuned only on the dev half**, then frozen, and
+one-word pairs. The CPU evaluation uses seed 0 to split the pairs and sample negatives.
+**The rules were tuned only on the dev half**, then frozen, and
 run once on the test half (`python scripts/eval_sound_key.py --split test`, saved in
 `results/sound_key_eval.json`):
 
@@ -97,10 +103,14 @@ run once on the test half (`python scripts/eval_sound_key.py --split test`, save
 | false matches against random English words | 0.18% of 13,140 | **0.10% of 13,160** |
 
 Some of the "false" matches are really singular/plural pairs (`attachment` / `अटैचमेंट्स`, `functions` / `फंक्शन`).
+These scores measure the standalone matching rule before spelling folding.
+Random word pairs can be much easier to distinguish than actual ASR confusions.
 
 ### Checking against the official scorer
 
-`python scripts/check_metrics_on_blind.py` builds synthetic hypotheses from the blind-test references.
+`python scripts/check_metrics_on_blind.py` builds synthetic hypotheses from all
+4,025 prepared blind references. This deterministic check ran on the local Mac
+(arm64 CPU) without random sampling.
 Every English word in the official mapping is rewritten in Devanagari, '.' is spoken as 'dot', and
 every 7th word is deleted. So the only real errors are the deletions (`results/metric_check_blind.json`):
 
@@ -114,7 +124,7 @@ every 7th word is deleted. So the only real errors are the deletions (`results/m
 Our key forgave 86% of the cross-script substitutions, closing most of the gap between plain WER and
 the official T-WER without using the mapping file.
 
-On the raw reference file, our `mucs_official()` and the challenge's own `compute_wer.py` both give
+On the 4,034 raw references (including eight empty ones), our `mucs_official()` and the challenge's own `compute_wer.py` both give
 **34.39 / 10.60**. The prepared manifest gives 34.38 because it drops one utterance longer than 30 s.
 
 ### Known limitations of the sound key
@@ -127,14 +137,18 @@ On the raw reference file, our `mucs_official()` and the challenge's own `comput
   (`to` / `तो`, `key` / `के`). These are real homophones, so this is arguably correct.
 - It works only on **one-to-one** substitutions. If one script splits a word that the other writes as
   one (`libreoffice` vs `लिबर ऑफिस`), it is not forgiven.
+- The initial alignment minimises ordinary word edits after folding. A different
+  alignment might expose more matching cross-script pairs.
 
-For these reasons, **plain WER stays the headline metric**. Script-aware WER is reported next to it to
-show how much of the error is only a choice of script.
+**Plain WER stays the headline metric.** Script-aware WER estimates how spelling
+and script choices affect the score. A forgiven substitution can still be a recognition error.
 
 ## Decoding: why the baseline uses temperature fallback
 
-The first baseline run on the Colab T4 (whisper-small, fp16, **plain greedy decoding**, batch 16)
-gave WERs that no transcript can earn honestly:
+The first Colab run used whisper-small on a T4, fp16, **plain greedy
+decoding**, batch 16. It covered the [prepared splits](../results/data_report.md)
+(3,132 MUCS test, 4,025 blind and 500 CoSHE clips). Greedy decoding used no
+sampling. The original report is stored on Google Drive as `baseline_greedy.json`.
 
 | test set | language | WER | CER | script-aware WER | official WER / T-WER |
 |---|---|---|---|---|---|
@@ -145,12 +159,14 @@ gave WERs that no transcript can earn honestly:
 | coshe | hi | 124.03 | 83.61 | 120.98 | - |
 | coshe | none | 66.60 | 44.65 | 65.04 | - |
 
-A WER above 100% means the outputs hold more wrong words than the references hold words.
+A WER above 100% means the number of edits exceeds the number of reference words.
 The predictions show why: on many clips greedy decoding falls into a loop and repeats one word
 until the 448-token limit (`अगर आप आप आप आप …` for the 2-second clip `snippets डिलीट करना`).
-Every repeated word is an insertion.
+The extra repetitions add insertions.
 
-Checked on the laptop (CPU, fp32, so not an fp16 problem) on 48 MUCS test clips (shuffled with seed 0), `language="hi"`:
+The earlier laptop diagnostic used whisper-small (CPU, fp32) on 48 MUCS test
+clips shuffled with seed 0 and `language="hi"`. The decoding seed and batch size
+were not recorded in the repository.
 
 | decoding | WER | CER | insertions (488 reference words) | outputs that ran to the 448-token limit |
 |---|---|---|---|---|
@@ -159,15 +175,20 @@ Checked on the laptop (CPU, fp32, so not an fp16 problem) on 48 MUCS test clips 
 
 The same loops happen one clip at a time, so batching is not the cause.
 
-**Temperature fallback** is how OpenAI's own `transcribe()` decodes (Whisper paper, section 4.5):
-decode greedily; if the output is too repetitive (compression ratio above 1.35 in transformers'
-token units) or too unconfident (mean log-probability below -1), throw it away and decode again
-with sampling at temperature 0.2, then 0.4, … up to 1.0. A loop compresses extremely well, so it is
-caught and re-decoded. Sampling is seeded (config `seed`), so a run can be repeated.
+We use Transformers **temperature fallback**, adapted from
+[OpenAI's transcription code](https://github.com/openai/whisper/blob/main/whisper/transcribe.py).
+Whisper decodes greedily first. A token-byte compression ratio above 1.35
+or a mean log probability below −1 triggers a retry at temperatures 0.2,
+0.4, 0.6, 0.8 and 1.0 in turn. OpenAI's implementation measures compression
+on decoded text. Our evaluator uses top-k sampling with k = 50, top-p = 1
+and no separate silence threshold. The seed comes from the config.
 
-Every system in this project (baseline, fine-tuned, LoRA) is decoded the same way, so the comparison
-stays fair. The `hit cap` column in results counts outputs that still ran to the limit. The greedy
-run is kept as `baseline_greedy.json`; `--decoding greedy` reproduces it.
+We will compare Whisper checkpoints with the same decoding settings.
+`--decoding greedy` selects the earlier strategy. The `hit cap` column counts
+final outputs with 444 generated tokens after excluding the four prefix tokens
+and ignoring EOS padding. RTF divides elapsed wall time by audio duration.
+Timing includes loading clips, feature extraction, optional language detection,
+generation and text decoding. It excludes model loading and scoring.
 
 Fallback is not a cure. On the clip above, it replaced the loop with a short wrong output
 (`• HIGHLITE MAYORCE • SAUIT …`). That costs fewer errors than a loop, but the model still did not

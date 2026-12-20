@@ -6,18 +6,40 @@ same normalize() to references and hypotheses.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import platform
+import subprocess
+import sys
+import tempfile
+import time
 from collections import Counter
+from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
 
 import jiwer
+import torch
+from torch.utils.data import DataLoader, Dataset
 
-from .normalize import fold_spelling, normalize, sounds_alike
+from .config import config_arg_parser, load_config
+from .data import load_audio, read_manifest
+from .normalize import fold_spelling, normalize, sounds_alike, utterance_switches, word_script
+
+
+def _check_pairs(refs: list[str], hyps: list[str]) -> None:
+    if len(refs) != len(hyps):
+        raise ValueError(f"got {len(refs)} references but {len(hyps)} predictions")
+    if any(not isinstance(h, str) for h in hyps):
+        raise ValueError("missing prediction (use an empty string for a silent output)")
 
 
 def _drop_empty_refs(refs: list[str], hyps: list[str]) -> tuple[list[str], list[str], int]:
     """WER is undefined for an empty reference (any output would be 100% insertions).
     Like the official MUCS script, such utterances are skipped and counted."""
-    pairs = [(r, h) for r, h in zip(refs, hyps) if r]
+    pairs = [(r, h) for r, h in zip(refs, hyps, strict=True) if r]
+    if not pairs:
+        raise ValueError("no nonempty references to score")
     return [p[0] for p in pairs], [p[1] for p in pairs], len(refs) - len(pairs)
 
 
@@ -31,8 +53,11 @@ def script_aware_wer(refs: list[str], hyps: list[str]) -> dict:
 
     Every forgiven pair is returned, so the metric can be audited.
     """
+    _check_pairs(refs, hyps)
     fold = lambda t: " ".join(fold_spelling(w) for w in t.split())
     refs, hyps = [fold(r) for r in refs], [fold(h) for h in hyps]
+    if not any(refs):
+        raise ValueError("no nonempty references after spelling normalization")
     out = jiwer.process_words(refs, hyps)
     forgiven = Counter()
     for ref_words, hyp_words, chunks in zip(out.references, out.hypotheses, out.alignments):
@@ -51,6 +76,7 @@ def script_aware_wer(refs: list[str], hyps: list[str]) -> dict:
 
 def score(references: list[str], hypotheses: list[str]) -> dict:
     """All our metrics, as percentages. Inputs are raw texts; normalize() is applied here."""
+    _check_pairs(references, hypotheses)
     refs, hyps, skipped = _drop_empty_refs([normalize(r) for r in references],
                                            [normalize(h) for h in hypotheses])
     w = jiwer.process_words(refs, hyps)
@@ -86,6 +112,7 @@ def mucs_official(references: list[str], hypotheses: list[str],
     spellings of English words to English ('फॉन्ट' -> 'font'). Kept separate so our
     numbers can be compared with the challenge leaderboard.
     """
+    _check_pairs(references, hypotheses)
     punct, words = _read_mapping(punct_mapping), _read_mapping(word_mapping)
     refs = [" ".join(r.lower().split()) for r in references]
     hyps = [" ".join(punct.get(t, t) for t in h.lower().split()) for h in hypotheses]
@@ -100,19 +127,6 @@ def mucs_official(references: list[str], hypotheses: list[str],
 #
 #   python -m hinglish_whisper.evaluate --model openai/whisper-small \
 #       --sets mucs_test mucs_blind coshe --languages hi none --out results/baseline.json
-
-import json  # noqa: E402
-import platform  # noqa: E402
-import sys  # noqa: E402
-import time  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
-
-import torch  # noqa: E402
-from torch.utils.data import DataLoader, Dataset  # noqa: E402
-
-from .config import config_arg_parser, load_config  # noqa: E402
-from .data import load_audio, read_manifest  # noqa: E402
-from .normalize import utterance_switches, word_script  # noqa: E402
 
 
 class AudioFeatures(Dataset):
@@ -130,12 +144,10 @@ class AudioFeatures(Dataset):
         return feats, i
 
 
-# OpenAI's decoding recipe for Whisper (the paper's section 4.5 and the reference
-# transcribe()): decode greedily (temperature 0); if the output is too repetitive
-# (compression ratio above 1.35 in transformers' token units, 2.4 in OpenAI's gzip units)
-# or too unconfident (mean log-probability below -1), decode that clip again at the next
-# temperature. Without it, greedy decoding can loop on one word until the length cap.
-FALLBACK = {"temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+# Transformers adaptation of Whisper temperature fallback. Retry repetitive output
+# (compression ratio above 1.35 on token bytes) or low-confidence output
+# (mean log-probability below -1) at the next temperature.
+FALLBACK = {"temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0), "top_k": 50, "top_p": 1.0,
             "compression_ratio_threshold": 1.35, "logprob_threshold": -1.0}
 PREFIX_TOKENS = 4  # <|startoftranscript|><|xx|><|transcribe|><|notimestamps|>
 
@@ -152,8 +164,7 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
     Output length is capped by the generation config's max_length = 448, the decoder's
     full capacity (prefix tokens included). Outputs that reach the cap are counted.
 
-    Prints progress after the first batch, then at most every `progress_seconds`, so a slow
-    run never looks frozen. The time left is estimated from audio duration, not clip count,
+    Check progress at batch boundaries. Estimate time left from audio duration
     because the long clips come first.
 
     Clips are processed longest first: transcripts of similar length end up in the same
@@ -170,6 +181,7 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
     hit_cap = 0
     torch.manual_seed(seed)
     id_to_lang = {v: k.strip("<|>") for k, v in model.generation_config.lang_to_id.items()}
+    print("  Starting the longest clips first. Next update after the first batch.", flush=True)
     if device.type == "cuda":
         torch.cuda.synchronize()
     start = time.perf_counter()
@@ -187,7 +199,7 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
                                  num_beams=1, do_sample=False, **extra)
         hit_cap += int(((out != eos).sum(dim=1) >= cap).sum())
         texts = processor.tokenizer.batch_decode(out, skip_special_tokens=True)
-        for j, text, lang in zip(idx.tolist(), texts, langs):
+        for j, text, lang in zip(idx.tolist(), texts, langs, strict=True):
             hyps[order[j]] = text.strip()
             detected[order[j]] = lang
         done_clips += len(idx)
@@ -215,10 +227,45 @@ def script_mix(texts: list[str]) -> dict:
 
 
 def environment() -> dict:
-    import transformers
-    return {"python": platform.python_version(), "torch": torch.__version__,
-            "transformers": transformers.__version__,
-            "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else platform.processor() or "cpu"}
+    packages = ("transformers", "numpy", "scipy", "matplotlib", "pyarrow", "soundfile", "soxr", "jiwer")
+    return {"python": platform.python_version(), "torch": str(torch.__version__),
+            **{name: version(name) for name in packages},
+            "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else platform.machine()}
+
+
+def code_commit() -> str | None:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent,
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return None
+
+
+def save_report(path: Path, report: dict) -> None:
+    """Only replace the last good report once the new JSON can be read back."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A rename must stay on one filesystem. Drive is a separate mount on Colab.
+    scratch = Path(tempfile.gettempdir())
+    if scratch.stat().st_dev != path.parent.stat().st_dev:
+        scratch = path.parent
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        pending = Path(directory) / path.name
+        pending.write_text(json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+        if json.loads(pending.read_text(encoding="utf-8")) != report:
+            raise ValueError("saved report failed verification")
+        pending.replace(path)
+
+
+def load_report(path: Path, settings: dict, resume: bool) -> dict:
+    if resume and path.exists():
+        report = json.loads(path.read_text(encoding="utf-8"))
+        changed = [key for key, value in settings.items() if key not in report or report[key] != value]
+        if changed:
+            raise ValueError(f"{path} has different or missing settings ({', '.join(changed)}). "
+                             "Use the original settings or a new output file.")
+        return report
+    return {**settings, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "results": {}, "predictions": {}, "detected_by_id": {}, "manifests": {}}
 
 
 def summary_table(results: dict) -> str:
@@ -234,6 +281,7 @@ def summary_table(results: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> dict:
+    from huggingface_hub import hf_hub_download
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
     parser = config_arg_parser("Evaluate a Whisper model on prepared test sets")
@@ -241,7 +289,7 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--sets", nargs="+", default=["mucs_test", "mucs_blind", "coshe"])
     parser.add_argument("--languages", nargs="+", default=["hi", "none"], help="'hi' and/or 'none' (auto-detect)")
     parser.add_argument("--decoding", choices=["fallback", "greedy"], default="fallback",
-                        help="'fallback' (OpenAI's recipe, see FALLBACK) or plain greedy")
+                        help="'fallback' (Transformers temperature fallback) or plain greedy")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--max-samples", type=int, default=None, help="only for quick checks; never for reported numbers")
@@ -253,43 +301,49 @@ def main(argv: list[str] | None = None) -> dict:
     processed = Path(cfg["paths"]["processed_dir"])
 
     cuda = torch.cuda.is_available()
-    processor = WhisperProcessor.from_pretrained(args.model)
+    # Load the tokenizer and weights from the same Hub snapshot, even if main moves.
+    revision = None
+    if not Path(args.model).is_dir():
+        revision = Path(hf_hub_download(args.model, "config.json")).parent.name
+    processor = WhisperProcessor.from_pretrained(args.model, revision=revision)
     model = WhisperForConditionalGeneration.from_pretrained(
-        args.model, dtype=torch.float16 if cuda else torch.float32).to("cuda" if cuda else "cpu").eval()
+        args.model, revision=revision,
+        dtype=torch.float16 if cuda else torch.float32).to("cuda" if cuda else "cpu").eval()
     # A fine-tuned model saves language='hindi' in its generation config; clear it so
     # that 'none' really means auto-detect. Every call below passes the language explicitly.
     model.generation_config.language = None
     model.generation_config.forced_decoder_ids = None
 
     out_path = Path(args.out)
-    if args.resume and out_path.exists():
-        report = json.loads(out_path.read_text(encoding="utf-8"))
-        if (report["model"] != args.model or report.get("max_samples") != args.max_samples
-                or report["decoding"]["strategy"] != args.decoding):
-            raise ValueError(f"{out_path} was made with different settings; refusing to mix results")
-    else:
-        report = {"model": args.model, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  "environment": environment(),
-                  "decoding": {"strategy": args.decoding, "num_beams": 1, "seed": cfg["seed"],
-                               **({k: list(v) if isinstance(v, tuple) else v for k, v in FALLBACK.items()}
-                                  if args.decoding == "fallback" else {}),
-                               "max_length": model.generation_config.max_length,
-                               "batch_size": args.batch_size, "dtype": str(model.dtype)},
-                  "max_samples": args.max_samples, "results": {}, "predictions": {}}
-
-    def save() -> None:  # after every run, so a disconnect loses at most one run
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    decoding = {"strategy": args.decoding, "task": "transcribe", "num_beams": 1,
+                "seed": cfg["seed"], "max_length": model.generation_config.max_length,
+                "batch_size": args.batch_size, "num_workers": args.num_workers, "dtype": str(model.dtype)}
+    if args.decoding == "fallback":
+        decoding.update(FALLBACK, temperature=list(FALLBACK["temperature"]))
+    settings = {"model": args.model, "model_revision": revision, "code_commit": code_commit(),
+                "environment": environment(), "decoding": decoding, "max_samples": args.max_samples}
+    report = load_report(out_path, settings, args.resume)
 
     for name in args.sets:
-        rows = read_manifest(processed / name / "manifest.jsonl")
+        manifest = processed / name / "manifest.jsonl"
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        if report["manifests"].setdefault(name, digest) != digest:
+            raise ValueError(f"{manifest} changed since the previous run")
+        rows = read_manifest(manifest)
         if args.max_samples:
             rows = rows[: args.max_samples]
         refs = [r["text"] for r in rows]
+        ids = [r["id"] for r in rows]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError(f"{manifest} is empty or contains duplicate clip IDs")
         report["results"].setdefault(name, {})
         report["predictions"].setdefault(name, {})
         for lang in args.languages:
             if lang in report["results"][name]:
+                if report["predictions"][name][lang].keys() != set(ids):
+                    raise ValueError(f"incomplete predictions for {name}, language={lang}")
+                if lang == "none" and report["detected_by_id"][name].keys() != set(ids):
+                    raise ValueError(f"incomplete language detections for {name}")
                 print(f"{name}, language={lang}: already done, skipping")
                 continue
             print(f"{name}: {len(rows)} clips, language={lang}", flush=True)
@@ -301,16 +355,17 @@ def main(argv: list[str] | None = None) -> dict:
             if name == "mucs_blind":
                 m["official"] = mucs_official(refs, run["hyps"], processed / name / "punct.mapping.txt",
                                               processed / name / "hin2engwords.txt")
-            m["detected_languages"] = dict(Counter(run["languages"]).most_common())
+            if lang == "none":
+                m["detected_languages"] = dict(Counter(run["languages"]).most_common())
+                report["detected_by_id"][name] = dict(zip(ids, run["languages"], strict=True))
             m["hyp_script_mix"] = script_mix(run["hyps"])
             m["hit_length_cap"] = run["hit_length_cap"]
             m["seconds"], m["rtf"] = round(run["seconds"], 2), run["rtf"]
             report["results"][name][lang] = m
-            report["predictions"][name][lang] = {r["id"]: h for r, h in zip(rows, run["hyps"])}
+            report["predictions"][name][lang] = dict(zip(ids, run["hyps"], strict=True))
+            save_report(out_path, report)
             print(f"  WER {m['wer']:.2f}  CER {m['cer']:.2f}  script-aware WER {m['script_aware_wer']:.2f}"
                   f"  hit length cap {m['hit_length_cap']}  ({m['seconds']:.0f} s)", flush=True)
-            save()
-    save()
     print("\n" + summary_table(report["results"]))
     print(f"\nsaved {args.out}")
     return report

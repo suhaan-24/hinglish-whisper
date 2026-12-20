@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import soundfile as sf
 
 from hinglish_whisper.config import apply_override, deep_merge
@@ -78,8 +79,25 @@ def test_remove_test_overlap(kaldi_dir, tmp_path):
 
 
 def test_remove_test_overlap_needs_test_sets_prepared(kaldi_dir, tmp_path):
-    import pytest
     from hinglish_whisper.data import remove_test_overlap
     utts, _ = build_utterances(kaldi_dir, 0.5, 30.0)
     with pytest.raises(FileNotFoundError):
         remove_test_overlap(utts, tmp_path)
+
+
+def test_completed_archive_requires_matching_remote_size(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+    from hinglish_whisper.data import download
+
+    archive = tmp_path / "data.tar.gz"
+    archive.write_bytes(b"123")
+    url = "https://example.org/data.tar.gz"
+
+    def end_of_file(req):
+        raise HTTPError(url, 416, "range", {"Content-Range": "bytes */3"}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", end_of_file)
+    assert download(url, archive) == archive
+    archive.write_bytes(b"1234")
+    with pytest.raises(HTTPError):
+        download(url, archive)

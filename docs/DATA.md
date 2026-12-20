@@ -7,7 +7,9 @@ Checked on 2026-12-20. Statistics for the prepared splits are in [results/data_r
 - **Source:** [OpenSLR 104](https://openslr.org/104/), linked from the challenge's own
   [data page](https://navana-tech.github.io/MUCS2021/data.html).
 - **Licence:** CC BY-SA 4.0 (stated on both pages). Research and educational use are allowed.
-  Because of ShareAlike, models and data derived from it are released under CC BY-SA 4.0 too.
+  We plan to release the fine-tuned model under CC BY-SA 4.0. The licence's
+  [ShareAlike terms](https://creativecommons.org/licenses/by-sa/4.0/legalcode.en#s3b)
+  apply when sharing adapted material.
 - **Content:** computer-science spoken tutorials, 16 kHz, 16-bit. 89.86 h train, 5.18 h test (official figures).
 - **Format:** Kaldi style. The wav files are whole lectures; `transcripts/segments` gives
   `<utt_id> <recording_id> <start> <end>` and `transcripts/text` gives the transcript.
@@ -56,11 +58,10 @@ The counts will be reported once the training data has been prepared on Colab.
 
 ## Rejected fallback: addyo07/noisy-hinglish-asr
 
-Not used, for three reasons found in its own README and SOURCES.md:
-
-1. Its Hinglish audio comes from the MUCS train partition, so it adds no new speech.
-2. It is labelled Apache-2.0, which conflicts with the CC BY-SA 4.0 licence of that MUCS audio.
-3. Its "golden" evaluation set includes 100 clips from CoSHE-500, our held-out test set.
+The [dataset card](https://huggingface.co/datasets/addyo07/noisy-hinglish-asr)
+lists MUCS training speech in its Hinglish benchmark and labels the repository
+Apache-2.0. We use the original MUCS distribution to keep the source, split
+and licence clear.
 
 An unofficial pre-segmented mirror, `dianavdavidson/MUCS-Hinglish`, also exists. We use the official
 OpenSLR archives instead, because the mirror's processing is undocumented and it states the wrong licence (CC-BY-4.0).

@@ -59,6 +59,25 @@ axes[1].plot(t[seg] * 1000, audio[seg], marker=".", ms=3, lw=0.8)
 axes[1].set(title="Zoom: 40 ms around the loudest point (each dot is one sample)", xlabel="time (ms)", ylabel="amplitude")
 fig.tight_layout(); fig.savefig(PLOTS / "audio_waveform.png", dpi=110); plt.show()"""),
 
+("code", """# Estimate pitch from the strongest autocorrelation peak between 80 and 400 Hz.
+voiced = audio[seg].astype(np.float64)
+ac = np.correlate(voiced, voiced, mode="full")[len(voiced) - 1:]
+lo, hi = sr // 400, sr // 80
+lag = lo + np.argmax(ac[lo:hi + 1])
+print(f"period {1000 * lag / sr:.2f} ms, pitch {sr / lag:.0f} Hz")
+
+def peak_counts(path):
+    x, _ = sf.read(path, dtype="int16")
+    exact = np.count_nonzero((x == -32768) | (x == 32767))
+    near = np.count_nonzero(np.abs(x.astype(np.float64)) / 32768 >= 0.999)
+    return exact, near
+
+print("Example clip, exact and near full scale", peak_counts(ROOT / row["audio"]))
+print("Example absolute peak", np.max(np.abs(audio)))
+counts = np.array([peak_counts(ROOT / r["audio"]) for r in rows])
+print("MUCS test clips", len(rows))
+print("Clips with at least three such samples, exact and near", (counts >= 3).sum(axis=0))"""),
+
 ("md", """## 2. Sample rate and the Nyquist limit
 
 A sampled signal can only represent frequencies below **half** the sample rate (the Nyquist

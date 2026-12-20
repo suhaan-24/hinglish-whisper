@@ -1,6 +1,11 @@
-import pytest
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
-from hinglish_whisper.evaluate import mucs_official, score, script_aware_wer
+import pytest
+import torch
+
+from hinglish_whisper.evaluate import load_report, mucs_official, save_report, score, script_aware_wer, transcribe
 
 
 def test_score_perfect_after_normalisation():
@@ -9,11 +14,25 @@ def test_score_perfect_after_normalisation():
 
 
 def test_score_counts_edits():
-    # ref 4 words; hyp: one substitution (shirt), one deletion (दिखाओ), one insertion (please)
-    m = score(["मुझे blue jacket दिखाओ"], ["please मुझे blue shirt"])
+    m = score(["blue jacket", "दिखाओ", "मुझे"], ["blue shirt", "", "please मुझे"])
     assert m["ref_words"] == 4
-    assert (m["substitutions"], m["deletions"], m["insertions"]) == (1, 1, 1) or m["wer"] == pytest.approx(75.0)
+    assert (m["substitutions"], m["deletions"], m["insertions"]) == (1, 1, 1)
     assert m["wer"] == pytest.approx(75.0)
+
+
+@pytest.mark.parametrize("hyps", [["a"], ["a", "b", "c"], ["a", None]])
+def test_incomplete_predictions_are_not_skipped(hyps):
+    with pytest.raises(ValueError, match="prediction"):
+        score(["a", "b"], hyps)
+    with pytest.raises(ValueError, match="prediction"):
+        mucs_official(["a", "b"], hyps, None, None)
+
+
+def test_no_scorable_words():
+    with pytest.raises(ValueError, match="nonempty"):
+        score(["@"], ["at"])
+    with pytest.raises(ValueError, match="nonempty"):
+        script_aware_wer([""], ["at"])
 
 
 def test_empty_references_are_skipped():
@@ -59,3 +78,48 @@ def test_script_mix_counts_output_scripts():
     m = script_mix(["मुझे blue jacket", "کیا ہے"])
     assert m["word_script_pct"] == {"latin": 40.0, "deva": 20.0, "arabic": 40.0}
     assert m["utterances_switching_pct"] == 50.0
+
+
+def test_resume_checks_all_settings(tmp_path):
+    path = tmp_path / "run.json"
+    settings = {"model": "tiny", "decoding": {"batch_size": 16, "seed": 42}, "environment": {"device": "cpu"}}
+    report = load_report(path, settings, resume=False)
+    report["predictions"] = {"test": {"hi": {"u1": "मुझे"}}}
+    save_report(path, report)
+    assert load_report(path, settings, resume=True) == report
+    for change in ({"decoding": {"batch_size": 8, "seed": 42}}, {"decoding": {"batch_size": 16, "seed": 0}},
+                   {"environment": {"device": "cuda"}}, {"model_revision": None}):
+        with pytest.raises(ValueError, match="settings"):
+            load_report(path, {**settings, **change}, resume=True)
+
+
+def test_interrupted_save_keeps_last_report(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    save_report(path, {"first": True})
+
+    def fail_replace(self, target):
+        raise OSError("disconnected")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="disconnected"):
+        save_report(path, {"second": True})
+    assert json.loads(path.read_text()) == {"first": True}
+
+
+def test_cap_ignores_eos_padding_and_restores_clip_order(tiny_manifest):
+    rows = [json.loads(line) for line in tiny_manifest.read_text().splitlines()[:2]]
+    rows[1]["duration"] = 2.0  # sorted first
+    model = SimpleNamespace(
+        device=torch.device("cpu"), dtype=torch.float32,
+        generation_config=SimpleNamespace(max_length=448, eos_token_id=0, lang_to_id={"<|hi|>": 1, "<|en|>": 2}),
+        detect_language=lambda **kwargs: torch.tensor([1, 2]),
+        generate=lambda **kwargs: torch.tensor([[1] * 444, [2] * 13 + [0] * 431]),
+    )
+    processor = SimpleNamespace(
+        feature_extractor=lambda *args, **kwargs: SimpleNamespace(input_features=torch.zeros(1, 80, 2)),
+        tokenizer=SimpleNamespace(batch_decode=lambda *args, **kwargs: ["long", "short"]),
+    )
+    run = transcribe(model, processor, rows, language=None, batch_size=2, num_workers=0)
+    assert run["hit_length_cap"] == 1
+    assert run["hyps"] == ["short", "long"]
+    assert run["languages"] == ["en", "hi"]

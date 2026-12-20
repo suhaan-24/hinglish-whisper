@@ -4,7 +4,9 @@ These notes follow one real clip from the MUCS 2021 test set (`388577_LPGZ2Jo8uB
 
 > default रूप से gedit text editor में untitled document 1 named टैब होता है
 
-All plots and numbers come from [notebooks/01_audio_basics.ipynb](../notebooks/01_audio_basics.ipynb).
+The [executed notebook](../notebooks/01_audio_basics.ipynb) records the measurements
+on a local Mac (arm64 CPU). The example uses the fixed clip above and the peak scan
+uses the entire prepared MUCS test set. Neither calculation uses random sampling.
 You can re-run it with `python scripts/build_audio_notebook.py`.
 
 ---
@@ -22,11 +24,14 @@ that voltage at regular intervals. Each measurement is one **sample**. Our clip 
 
 ![waveform](../results/plots/audio_waveform.png)
 
-The zoomed panel shows the same shape repeating every **4.44 ms**. That is the vocal folds opening
-and closing, so the speaker's pitch here is about **225 Hz** (measured by autocorrelation in the
-notebook). The loudest point reaches exactly 1.0. In this clip only one sample does, but across the
-test set 391 of 3,132 clips have three or more samples at full scale, so some source recordings
-are slightly clipped.
+The strongest autocorrelation peak in the notebook's pitch search corresponds to
+**4.44 ms** per cycle, or about **225 Hz**. One sample reaches the positive PCM16
+limit, 32,767. Dividing by 32,768 gives an amplitude just below 1.0.
+
+Of 3,132 test clips, **341** have at least three samples at either PCM16 limit
+(−32,768 or 32,767). **391** meet the looser threshold of three samples with
+absolute amplitude at least 0.999. These peaks suggest possible clipping.
+Confirming it would require examining the waveform around the peaks.
 
 ## 2. Nyquist: why 16 kHz is enough, and why resampling needs care
 

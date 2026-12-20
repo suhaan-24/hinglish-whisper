@@ -25,6 +25,7 @@ import random
 import shutil
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -226,7 +227,15 @@ def download(url: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     done = dest.stat().st_size if dest.exists() else 0
     req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"} if done else {})
-    with urllib.request.urlopen(req) as resp:
+    try:
+        response = urllib.request.urlopen(req)
+    except urllib.error.HTTPError as exc:
+        # A range starting exactly at EOF is unsatisfiable for a complete archive.
+        if done and exc.code == 416 and exc.headers.get("Content-Range") == f"bytes */{done}":
+            exc.close()
+            return dest
+        raise
+    with response as resp:
         if done and resp.status != 206:  # server ignored the Range header: start over
             done = 0
         total = int(resp.headers.get("Content-Length", 0)) + done
