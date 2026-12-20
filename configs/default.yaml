@@ -1,0 +1,52 @@
+# Main config: whisper-small fine-tuning on a free Colab T4.
+# Every value here can be overridden on the command line with
+#   --set section.key=value     e.g.  --set train.max_steps=3000
+seed: 42
+
+paths:
+  raw_dir: data/raw              # downloaded archives are extracted here
+  processed_dir: data/processed  # 16 kHz mono clips + manifest.jsonl per split
+  results_dir: results           # metrics, reports and plots (committed)
+  output_dir: outputs/whisper-small-hinglish  # checkpoints (not committed)
+
+data:
+  sample_rate: 16000
+  min_duration: 0.5     # seconds; shorter clips are dropped
+  max_duration: 30.0    # Whisper sees at most 30 s of audio, so longer clips are dropped
+  train_hours: 25       # size of the training subset; null = use all of MUCS train (~90 h)
+  val_hours: 1.5        # validation set, carved from MUCS train recordings not used for training
+  mucs:
+    url_train: https://openslr.trmal.net/resources/104/Hindi-English_train.tar.gz
+    url_test: https://openslr.trmal.net/resources/104/Hindi-English_test.tar.gz
+  coshe:
+    repo_id: Trelis/CoSHE-500
+    filename: data/eval-00000-of-00001.parquet
+    revision: 3da116bac98bfe5349f9b454d95a17a43483e1e8  # pinned so results are reproducible
+  # Manifests used by training (written by `python -m hinglish_whisper.data prepare-mucs`)
+  train_manifest: data/processed/mucs_train/manifest.jsonl
+  val_manifest: data/processed/mucs_val/manifest.jsonl
+  max_train_samples: null   # null = all
+  max_eval_samples: null
+
+model:
+  name: openai/whisper-small
+  language: hindi       # language token put in the labels' prefix (<|hi|>)
+  task: transcribe
+  max_label_tokens: 448 # Whisper's decoder has 448 positions; longer label sequences are dropped
+
+train:
+  learning_rate: 1.0e-5
+  warmup_steps: 500
+  max_steps: 4000
+  per_device_train_batch_size: 8
+  gradient_accumulation_steps: 2   # effective batch = 8 x 2 = 16
+  per_device_eval_batch_size: 8
+  fp16: true
+  gradient_checkpointing: true
+  eval_steps: 500
+  save_steps: 500
+  logging_steps: 25
+  save_total_limit: 3
+  generation_max_length: 225
+  dataloader_num_workers: 2
+  use_cpu: false
