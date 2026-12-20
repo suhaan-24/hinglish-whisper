@@ -52,6 +52,8 @@ def char_script(ch: str) -> str:
     cp = ord(ch)
     if 0x0900 <= cp <= 0x097F or 0xA8E0 <= cp <= 0xA8FF:  # Devanagari + Devanagari Extended
         return "deva"
+    if 0x0600 <= cp <= 0x06FF or 0x0750 <= cp <= 0x077F or 0xFB50 <= cp <= 0xFEFF:
+        return "arabic"  # Whisper sometimes writes Hindi speech as Urdu, in Arabic script
     if ch.isascii() and ch.isalpha():
         return "latin"
     if unicodedata.category(ch).startswith("L") and "LATIN" in unicodedata.name(ch, ""):
@@ -62,7 +64,7 @@ def char_script(ch: str) -> str:
 
 
 def word_script(word: str) -> str:
-    """Script of one word: 'deva', 'latin', 'digit', 'mixed' or 'other' (punctuation only).
+    """Script of one word: 'deva', 'latin', 'arabic', 'digit', 'mixed' or 'other' (punctuation only).
 
     Punctuation and symbols are ignored, so 'hello,' is 'latin'.
     Devanagari vowel signs (matras) are inside the Devanagari block, so 'दिखाओ' is 'deva'.

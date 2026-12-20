@@ -52,3 +52,10 @@ def test_mucs_official(tmp_path):
     assert m["skipped_empty_refs"] == 1
     assert m["official_wer"] == pytest.approx(100 * 1 / 8)   # only फॉन्ट is wrong
     assert m["official_t_wer"] == 0.0
+
+
+def test_script_mix_counts_output_scripts():
+    from hinglish_whisper.evaluate import script_mix
+    m = script_mix(["मुझे blue jacket", "کیا ہے"])
+    assert m["word_script_pct"] == {"latin": 40.0, "deva": 20.0, "arabic": 40.0}
+    assert m["utterances_switching_pct"] == 50.0

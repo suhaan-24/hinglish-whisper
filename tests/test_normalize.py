@@ -57,6 +57,7 @@ def test_word_script():
     assert word_script("café") == "latin"
     assert word_script("...") == "other"
     assert word_script("jacketवाला") == "mixed"
+    assert word_script("کیا") == "arabic"     # Urdu, which Whisper sometimes outputs for Hindi speech
 
 
 def test_utterance_switches():
