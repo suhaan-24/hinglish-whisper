@@ -141,7 +141,8 @@ PREFIX_TOKENS = 4  # <|startoftranscript|><|xx|><|transcribe|><|notimestamps|>
 
 
 def transcribe(model, processor, rows: list[dict], language: str | None, batch_size: int,
-               num_workers: int = 2, decoding: str = "fallback", seed: int = 0) -> dict:
+               num_workers: int = 2, decoding: str = "fallback", seed: int = 0,
+               progress_every: int = 10) -> dict:
     """Decode every row. language='hi' forces Hindi; None lets Whisper detect it per clip.
 
     decoding='greedy': temperature 0 only. decoding='fallback': greedy, then FALLBACK's
@@ -150,6 +151,9 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
 
     Output length is capped by the generation config's max_length = 448, the decoder's
     full capacity (prefix tokens included). Outputs that reach the cap are counted.
+
+    Prints progress every `progress_every` batches. The time left is estimated from audio
+    duration, not clip count, because the long clips come first.
 
     Clips are processed longest first: transcripts of similar length end up in the same
     batch (less padding in the decoder), and an out-of-memory error shows up immediately.
@@ -168,7 +172,9 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
     if device.type == "cuda":
         torch.cuda.synchronize()
     start = time.perf_counter()
-    for feats, idx in loader:
+    audio_total = sum(r["duration"] for r in rows)
+    done_clips, done_audio = 0, 0.0
+    for batch_no, (feats, idx) in enumerate(loader, 1):
         feats = feats.to(device, dtype)
         with torch.inference_mode():
             if language is None:
@@ -183,12 +189,18 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
         for j, text, lang in zip(idx.tolist(), texts, langs):
             hyps[order[j]] = text.strip()
             detected[order[j]] = lang
+        done_clips += len(idx)
+        done_audio += sum(rows[order[j]]["duration"] for j in idx.tolist())
+        if progress_every and (batch_no % progress_every == 0 or done_clips == len(rows)):
+            elapsed = time.perf_counter() - start
+            left = elapsed * (audio_total - done_audio) / done_audio
+            print(f"  {done_clips}/{len(rows)} clips, {elapsed / 60:.1f} min elapsed, "
+                  f"about {left / 60:.0f} min left", flush=True)
     if device.type == "cuda":
         torch.cuda.synchronize()
     seconds = time.perf_counter() - start
-    audio_seconds = sum(r["duration"] for r in rows)
     return {"hyps": hyps, "languages": detected, "seconds": seconds,
-            "rtf": seconds / audio_seconds, "hit_length_cap": hit_cap}
+            "rtf": seconds / audio_total, "hit_length_cap": hit_cap}
 
 
 def script_mix(texts: list[str]) -> dict:

@@ -113,6 +113,7 @@ The `hit cap` column counts outputs that still ran to the limit.
 
 fp16, batch 16. Results are written to Drive after every (test set, language) run,
 so after a disconnect just re-run this cell: `--resume` skips the finished runs.
+It prints progress every 160 clips; the first lines take longest because the longest clips come first.
 Expect one to two hours in total: re-decoding the looping clips takes time."""),
 
 ("code", """import json
@@ -123,7 +124,14 @@ if BASELINE.exists() and json.loads(BASELINE.read_text(encoding="utf-8"))["decod
     print("moved the greedy run to baseline_greedy.json")
 !python -m hinglish_whisper.evaluate --model openai/whisper-small \\
     --sets mucs_test mucs_blind coshe --languages hi none \\
-    --batch-size 16 --out {BASELINE} --resume"""),
+    --batch-size 16 --out {BASELINE} --resume
+
+# A failed or interrupted command above does not stop "Run all", so check here.
+done = json.loads(BASELINE.read_text(encoding="utf-8"))["results"] if BASELINE.exists() else {}
+missing = [(s, l) for s in ["mucs_test", "mucs_blind", "coshe"] for l in ["hi", "none"] if l not in done.get(s, {})]
+if missing:
+    raise RuntimeError(f"Evaluation stopped before finishing {missing}. Scroll up for the reason; "
+                       "re-running this cell continues where it stopped.")"""),
 
 ("md", """When it finishes, copy the **summary table** printed above back into the chat.
 The full file with every prediction is in Drive at `MyDrive/hinglish-whisper/results/baseline.json`."""),
