@@ -113,7 +113,8 @@ The `hit cap` column counts outputs that still ran to the limit.
 
 fp16, batch 16. Results are written to Drive after every (test set, language) run,
 so after a disconnect just re-run this cell: `--resume` skips the finished runs.
-It prints progress every 160 clips; the first lines take longest because the longest clips come first.
+It prints a progress line after the first batch (about a minute) and then every minute.
+**Do not press Stop while progress lines keep appearing**; the whole cell takes one to two hours.
 Expect one to two hours in total: re-decoding the looping clips takes time."""),
 
 ("code", """import json
