@@ -20,6 +20,27 @@ Checked on 2026-12-20. Statistics for the prepared splits are in [results/data_r
   - 4 of the 3,136 test utterances are longer than 30 s and are dropped (Whisper hears at most 30 s),
     so our MUCS test results are on **3,132** utterances.
 
+## Second in-domain test: MUCS 2021 blind test (Hindi-English)
+
+- **Source:** `subtask2_blindtest_wReadme.tar.gz` on [OpenSLR 104](https://openslr.org/104/), same licence (CC BY-SA 4.0).
+  Only the Hindi-English part is extracted; the Bengali-English part is skipped.
+- **Why we use it:** the MUCS paper (arXiv 2104.00235, §2.2) reports that **33.9%** of the official
+  Hindi-English test sentences also occur in train, against **2.1%** for the blind test. The blind-test
+  transcripts were also hand-corrected: aligned to the speech, English written only in Latin script,
+  and punctuation that is not spoken removed. Symbols that *are* spoken stay as tokens, e.g. "contact @ spoken tutorial . org".
+- **Prepared:** 4,025 of 4,034 utterances, 6.22 h, 35 recordings. 8 have empty references and 1 is over 30 s.
+- **Scoring files** shipped with it, copied to `data/processed/mucs_blind/`:
+  `hin2engwords.txt` (official T-WER mapping, 1,315 pairs) and `punct.mapping.txt`
+  (spoken punctuation such as "dot" → "."). `evaluate.mucs_official()` re-implements the official
+  `compute_wer.py`, and gives the same numbers as the original script (see METRICS.md).
+
+## Train/test overlap removal
+
+Before the training subset is chosen, `data.py` drops every training utterance whose `normalize()`d
+transcript equals a sentence in the MUCS test or blind test, and records the counts in
+`data/processed/mucs_train/filter_stats.json`. This needs the two test sets to be prepared first.
+The counts will be reported once the training data has been prepared on Colab.
+
 ## Out-of-domain test: CoSHE-500
 
 - **Source:** [Trelis/CoSHE-500](https://huggingface.co/datasets/Trelis/CoSHE-500), a 500-clip subset of

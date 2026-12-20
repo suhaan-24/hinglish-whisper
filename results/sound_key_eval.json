@@ -1,0 +1,63 @@
+{
+  "split": "test",
+  "pairs": 658,
+  "total_pairs_in_file": 1315,
+  "recall_exact_key_pct": 73.6,
+  "recall_sounds_alike_pct": 92.6,
+  "negatives_tested": 13160,
+  "false_match_pct": 0.1,
+  "false_match_examples": [
+    [
+      "क्लास",
+      "please"
+    ],
+    [
+      "एक्शन",
+      "section"
+    ],
+    [
+      "वोउल्ड",
+      "tild"
+    ],
+    [
+      "मॉड्यूल",
+      "modes"
+    ],
+    [
+      "अटैचमेंट्स",
+      "attachment"
+    ],
+    [
+      "फंक्शन",
+      "functions"
+    ],
+    [
+      "स्टार्रेड",
+      "shared"
+    ],
+    [
+      "रेविसिओं",
+      "revisions"
+    ],
+    [
+      "टाइप",
+      "top"
+    ],
+    [
+      "टूलबार्स",
+      "toolbox"
+    ],
+    [
+      "शेयर्ड",
+      "third"
+    ],
+    [
+      "सेपियन्स",
+      "shopping"
+    ],
+    [
+      "ट्रैक",
+      "tracks"
+    ]
+  ]
+}

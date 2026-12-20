@@ -15,7 +15,6 @@ import random
 import sys
 from pathlib import Path
 
-import jiwer
 import numpy as np
 import torch
 from transformers import (GenerationConfig, Seq2SeqTrainer, Seq2SeqTrainingArguments, WhisperConfig,
@@ -25,7 +24,7 @@ from transformers.trainer_utils import get_last_checkpoint
 from .config import config_arg_parser, load_config
 from .data import read_manifest
 from .features import WhisperCollator, WhisperManifestDataset
-from .normalize import basic_clean
+from .evaluate import score
 
 
 def set_seed(seed: int) -> None:
@@ -88,11 +87,10 @@ def make_compute_metrics(processor):
     def compute_metrics(pred) -> dict:
         pred_ids = np.where(pred.predictions != -100, pred.predictions, tok.pad_token_id)
         label_ids = np.where(pred.label_ids != -100, pred.label_ids, tok.pad_token_id)
-        hyps = [basic_clean(t) for t in tok.batch_decode(pred_ids, skip_special_tokens=True)]
-        refs = [basic_clean(t) for t in tok.batch_decode(label_ids, skip_special_tokens=True)]
-        pairs = [(r, h) for r, h in zip(refs, hyps) if r]  # WER is undefined for empty references
-        refs, hyps = [p[0] for p in pairs], [p[1] for p in pairs]
-        return {"wer": 100 * jiwer.wer(refs, hyps), "cer": 100 * jiwer.cer(refs, hyps)}
+        hyps = tok.batch_decode(pred_ids, skip_special_tokens=True)
+        refs = tok.batch_decode(label_ids, skip_special_tokens=True)
+        m = score(refs, hyps)  # the same normalisation and metrics used for final evaluation
+        return {"wer": m["wer"], "cer": m["cer"], "script_aware_wer": m["script_aware_wer"]}
 
     return compute_metrics
 

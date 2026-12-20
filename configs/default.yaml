@@ -18,6 +18,7 @@ data:
   mucs:
     url_train: https://openslr.trmal.net/resources/104/Hindi-English_train.tar.gz
     url_test: https://openslr.trmal.net/resources/104/Hindi-English_test.tar.gz
+    url_blind: https://openslr.trmal.net/resources/104/subtask2_blindtest_wReadme.tar.gz
   coshe:
     repo_id: Trelis/CoSHE-500
     filename: data/eval-00000-of-00001.parquet

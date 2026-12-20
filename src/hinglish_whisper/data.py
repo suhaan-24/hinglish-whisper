@@ -13,7 +13,7 @@ so we cut each utterance out of its recording using the segments file.
 
 Commands:
   python -m hinglish_whisper.data download-mucs --split test
-  python -m hinglish_whisper.data prepare-mucs  --split test
+  python -m hinglish_whisper.data prepare-mucs  --split test     # also: blind, then train
   python -m hinglish_whisper.data prepare-coshe
 """
 
@@ -34,6 +34,7 @@ import soundfile as sf
 import soxr
 
 from .config import config_arg_parser, load_config
+from .normalize import normalize
 
 # --------------------------------------------------------------------------- audio
 
@@ -239,10 +240,12 @@ def download(url: str, dest: Path) -> Path:
     return dest
 
 
-def extract(archive: Path, dest: Path) -> None:
+def extract(archive: Path, dest: Path, skip: str | None = None) -> None:
+    """Extract a tar archive. Members whose path contains `skip` are left out."""
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as tar:
-        tar.extractall(dest, filter="data")  # 'data' filter refuses unsafe paths
+        members = [m for m in tar.getmembers() if not (skip and skip in m.name)]
+        tar.extractall(dest, members=members, filter="data")  # 'data' filter refuses unsafe paths
 
 
 # --------------------------------------------------------------- commands
@@ -258,16 +261,43 @@ def cmd_download_mucs(cfg: dict, split: str) -> None:
     print(f"downloading {url}")
     download(url, archive)
     print(f"extracting to {mucs_raw_dir(cfg, split)}")
-    extract(archive, mucs_raw_dir(cfg, split))
+    # the blind-test package also holds the Bengali-English blind test, which we do not need
+    extract(archive, mucs_raw_dir(cfg, split), skip="/bengali" if split == "blind" else None)
+
+
+def remove_test_overlap(utts: list[dict], processed: Path) -> tuple[list[dict], dict]:
+    """Drop training utterances whose normalised transcript equals a test sentence.
+
+    The MUCS paper reports that 33.9% of the official Hindi-English test sentences
+    also occur in train. Training on them would let the model memorise test
+    sentences and inflate the in-domain score. Both test sets must be prepared first.
+    """
+    stats = {}
+    for name in ("mucs_test", "mucs_blind"):
+        manifest = processed / name / "manifest.jsonl"
+        if not manifest.exists():
+            raise FileNotFoundError(f"prepare {name} before train, so overlaps can be removed: {manifest}")
+        test_texts = {normalize(r["text"]) for r in read_manifest(manifest)}
+        before = len(utts)
+        utts = [u for u in utts if normalize(u["text"]) not in test_texts]
+        stats[f"dropped_same_text_as_{name}"] = before - len(utts)
+    stats["kept_after_overlap_removal"] = len(utts)
+    return utts, stats
 
 
 def cmd_prepare_mucs(cfg: dict, split: str) -> None:
     d, seed = cfg["data"], cfg["seed"]
     processed = Path(cfg["paths"]["processed_dir"])
-    utts, stats = build_utterances(mucs_raw_dir(cfg, split), d["min_duration"], d["max_duration"])
+    raw = mucs_raw_dir(cfg, split)
+    if split == "blind":
+        raw = raw / "subtask2_blindtest_wReadme" / "hindi"
+    utts, stats = build_utterances(raw, d["min_duration"], d["max_duration"])
+    if split == "train":
+        utts, overlap = remove_test_overlap(utts, processed)
+        stats.update(overlap)
     print(f"MUCS {split}: {stats}")
-    if split == "test":
-        plan = {"mucs_test": utts}
+    if split in ("test", "blind"):
+        plan = {f"mucs_{split}": utts}
     else:
         val = select_by_recording(utts, d["val_hours"], seed)
         val_recs = {u["recording"] for u in val}
@@ -281,6 +311,11 @@ def cmd_prepare_mucs(cfg: dict, split: str) -> None:
         rows = cut_clips(subset, out, d["sample_rate"])
         write_manifest(rows, out / "manifest.jsonl")
         (out / "filter_stats.json").write_text(json.dumps(stats, indent=2))
+    if split == "blind":
+        # keep the official scoring files (T-WER word mapping, spoken-punctuation mapping) with the data
+        inference = mucs_raw_dir(cfg, "blind") / "subtask2_blindtest_wReadme" / "inference"
+        for f in ("hin2engwords.txt", "punct.mapping.txt"):
+            shutil.copy(inference / f, processed / "mucs_blind" / f)
 
 
 def cmd_prepare_coshe(cfg: dict) -> None:
@@ -309,7 +344,7 @@ def cmd_prepare_coshe(cfg: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = config_arg_parser("Download and prepare datasets")
     parser.add_argument("command", choices=["download-mucs", "prepare-mucs", "prepare-coshe"])
-    parser.add_argument("--split", choices=["train", "test"], default="test")
+    parser.add_argument("--split", choices=["train", "test", "blind"], default="test")
     args = parser.parse_args(argv)
     cfg = load_config(args.config, args.overrides)
     if args.command == "download-mucs":

@@ -1,0 +1,61 @@
+{
+  "utterances": 4024,
+  "wer": 34.99,
+  "cer": 40.73,
+  "script_aware_wer": 15.44,
+  "forgiven_cross_script": 9224,
+  "official_wer": 34.38,
+  "official_t_wer": 10.6,
+  "top_forgiven_pairs": [
+    [
+      "click",
+      "क्लिक",
+      395
+    ],
+    [
+      "tutorial",
+      "टुटोरिअल",
+      299
+    ],
+    [
+      "file",
+      "फाइल",
+      211
+    ],
+    [
+      "spoken",
+      "स्पोकन",
+      159
+    ],
+    [
+      "type",
+      "टाइप",
+      140
+    ],
+    [
+      "sequence",
+      "सीक्वेंस",
+      119
+    ],
+    [
+      "project",
+      "प्रोजेक्ट",
+      112
+    ],
+    [
+      "book",
+      "बुक",
+      85
+    ],
+    [
+      "firefox",
+      "फायरफॉक्स",
+      82
+    ],
+    [
+      "box",
+      "बॉक्स",
+      80
+    ]
+  ]
+}

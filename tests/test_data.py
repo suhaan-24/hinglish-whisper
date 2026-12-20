@@ -62,3 +62,24 @@ def test_config_merge_and_override():
     apply_override(merged, "train.steps=500")
     apply_override(merged, "data.max=null")
     assert merged["train"]["steps"] == 500 and merged["data"]["max"] is None
+
+
+def test_remove_test_overlap(kaldi_dir, tmp_path):
+    from hinglish_whisper.data import remove_test_overlap
+    utts, _ = build_utterances(kaldi_dir, 0.5, 30.0)
+    processed = tmp_path / "processed"
+    # mucs_test contains recA_1's sentence written with different case and punctuation
+    write_manifest([{"id": "t1", "text": "मुझे EK blue jacket, दिखाओ!"}], processed / "mucs_test" / "manifest.jsonl")
+    write_manifest([{"id": "b1", "text": "hello दुनिया"}], processed / "mucs_blind" / "manifest.jsonl")
+    kept, stats = remove_test_overlap(utts, processed)
+    assert [u["id"] for u in kept] == ["recA_2"]
+    assert stats["dropped_same_text_as_mucs_test"] == 1
+    assert stats["dropped_same_text_as_mucs_blind"] == 1
+
+
+def test_remove_test_overlap_needs_test_sets_prepared(kaldi_dir, tmp_path):
+    import pytest
+    from hinglish_whisper.data import remove_test_overlap
+    utts, _ = build_utterances(kaldi_dir, 0.5, 30.0)
+    with pytest.raises(FileNotFoundError):
+        remove_test_overlap(utts, tmp_path)

@@ -25,6 +25,31 @@
       "utterances_only_latin_pct": 1.15,
       "switch_points_per_utterance": 2.91
     },
+    "mucs_blind": {
+      "utterances": 4025,
+      "hours": 6.225,
+      "duration_s": {
+        "mean": 5.57,
+        "median": 5.0,
+        "min": 1.0,
+        "max": 27.0,
+        "over_30s": 0
+      },
+      "recordings": 35,
+      "speakers": 35,
+      "words": 47742,
+      "word_script_pct": {
+        "deva": 65.79,
+        "latin": 31.96,
+        "other": 1.2,
+        "digit": 0.99,
+        "mixed": 0.06
+      },
+      "utterances_switching_pct": 93.32,
+      "utterances_only_devanagari_pct": 4.42,
+      "utterances_only_latin_pct": 2.24,
+      "switch_points_per_utterance": 3.93
+    },
     "coshe": {
       "utterances": 500,
       "hours": 3.531,
@@ -55,6 +80,12 @@
       "in_text_file": 3136,
       "dropped_too_long": 4,
       "kept": 3132
+    },
+    "mucs_blind": {
+      "in_text_file": 4034,
+      "dropped_too_long": 1,
+      "dropped_empty_text": 8,
+      "kept": 4025
     }
   }
 }
