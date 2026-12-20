@@ -130,3 +130,45 @@ On the raw reference file, our `mucs_official()` and the challenge's own `comput
 
 For these reasons, **plain WER stays the headline metric**. Script-aware WER is reported next to it to
 show how much of the error is only a choice of script.
+
+## Decoding: why the baseline uses temperature fallback
+
+The first baseline run on the Colab T4 (whisper-small, fp16, **plain greedy decoding**, batch 16)
+gave WERs that no transcript can earn honestly:
+
+| test set | language | WER | CER | script-aware WER | official WER / T-WER |
+|---|---|---|---|---|---|
+| mucs_test | hi | 363.49 | 287.23 | 356.67 | - |
+| mucs_test | none | 335.48 | 264.29 | 329.11 | - |
+| mucs_blind | hi | 290.79 | 234.41 | 279.56 | 289.68 / 287.07 |
+| mucs_blind | none | 266.37 | 212.65 | 255.46 | 265.79 / 263.25 |
+| coshe | hi | 124.03 | 83.61 | 120.98 | - |
+| coshe | none | 66.60 | 44.65 | 65.04 | - |
+
+A WER above 100% means the outputs hold more wrong words than the references hold words.
+The predictions show why: on many clips greedy decoding falls into a loop and repeats one word
+until the 448-token limit (`अगर आप आप आप आप …` for the 2-second clip `snippets डिलीट करना`).
+Every repeated word is an insertion.
+
+Checked on the laptop (CPU, fp32, so not an fp16 problem) on 48 MUCS test clips (shuffled with seed 0), `language="hi"`:
+
+| decoding | WER | CER | insertions (488 reference words) | outputs that ran to the 448-token limit |
+|---|---|---|---|---|
+| greedy | 507.79 | 369.39 | 2,094 | 23 of 48 |
+| greedy + temperature fallback | 105.33 | 80.19 | 157 | 0 |
+
+The same loops happen one clip at a time, so batching is not the cause.
+
+**Temperature fallback** is how OpenAI's own `transcribe()` decodes (Whisper paper, section 4.5):
+decode greedily; if the output is too repetitive (compression ratio above 1.35 in transformers'
+token units) or too unconfident (mean log-probability below -1), throw it away and decode again
+with sampling at temperature 0.2, then 0.4, … up to 1.0. A loop compresses extremely well, so it is
+caught and re-decoded. Sampling is seeded (config `seed`), so a run can be repeated.
+
+Every system in this project (baseline, fine-tuned, LoRA) is decoded the same way, so the comparison
+stays fair. The `hit cap` column in results counts outputs that still ran to the limit. The greedy
+run is kept as `baseline_greedy.json`; `--decoding greedy` reproduces it.
+
+Fallback is not a cure. On the clip above, it replaced the loop with a short wrong output
+(`• HIGHLITE MAYORCE • SAUIT …`). That costs fewer errors than a loop, but the model still did not
+understand the audio. Fine-tuning is meant to fix that part.

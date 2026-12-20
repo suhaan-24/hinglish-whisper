@@ -105,11 +105,22 @@ Each test set is transcribed twice:
   Code-switched speech is neither pure Hindi nor pure English, so this shows what Whisper "thinks"
   Hinglish is. Detected languages are saved per clip.
 
-Greedy decoding, fp16, batch 16. Results are written to Drive after every (test set, language) run,
-so after a disconnect just re-run this cell: `--resume` skips the finished runs.
-Expect roughly half an hour to an hour in total."""),
+Decoding is OpenAI's recipe: greedy first, and any output that is too repetitive or too
+unconfident is decoded again at a higher temperature (seeded). Plain greedy decoding made
+whisper-small loop on one word until the 448-token limit on about half of the MUCS clips
+(WER above 300%); that run is kept as `baseline_greedy.json` and explained in docs/METRICS.md.
+The `hit cap` column counts outputs that still ran to the limit.
 
-("code", """BASELINE = DRIVE / "results" / "baseline.json"
+fp16, batch 16. Results are written to Drive after every (test set, language) run,
+so after a disconnect just re-run this cell: `--resume` skips the finished runs.
+Expect one to two hours in total: re-decoding the looping clips takes time."""),
+
+("code", """import json
+BASELINE = DRIVE / "results" / "baseline.json"
+# The first baseline run used plain greedy decoding; keep it under its own name.
+if BASELINE.exists() and json.loads(BASELINE.read_text(encoding="utf-8"))["decoding"]["strategy"] == "greedy":
+    BASELINE.rename(BASELINE.with_name("baseline_greedy.json"))
+    print("moved the greedy run to baseline_greedy.json")
 !python -m hinglish_whisper.evaluate --model openai/whisper-small \\
     --sets mucs_test mucs_blind coshe --languages hi none \\
     --batch-size 16 --out {BASELINE} --resume"""),

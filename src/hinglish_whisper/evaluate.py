@@ -130,12 +130,26 @@ class AudioFeatures(Dataset):
         return feats, i
 
 
+# OpenAI's decoding recipe for Whisper (the paper's section 4.5 and the reference
+# transcribe()): decode greedily (temperature 0); if the output is too repetitive
+# (compression ratio above 1.35 in transformers' token units, 2.4 in OpenAI's gzip units)
+# or too unconfident (mean log-probability below -1), decode that clip again at the next
+# temperature. Without it, greedy decoding can loop on one word until the length cap.
+FALLBACK = {"temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+            "compression_ratio_threshold": 1.35, "logprob_threshold": -1.0}
+PREFIX_TOKENS = 4  # <|startoftranscript|><|xx|><|transcribe|><|notimestamps|>
+
+
 def transcribe(model, processor, rows: list[dict], language: str | None, batch_size: int,
-               num_workers: int = 2) -> dict:
-    """Greedy-decode every row. language='hi' forces Hindi; None lets Whisper detect it per clip.
+               num_workers: int = 2, decoding: str = "fallback", seed: int = 0) -> dict:
+    """Decode every row. language='hi' forces Hindi; None lets Whisper detect it per clip.
+
+    decoding='greedy': temperature 0 only. decoding='fallback': greedy, then FALLBACK's
+    re-decoding at higher temperatures for repetitive or unconfident outputs; sampling is
+    seeded, so a run is repeatable on the same hardware and batch size.
 
     Output length is capped by the generation config's max_length = 448, the decoder's
-    full capacity (prefix tokens included).
+    full capacity (prefix tokens included). Outputs that reach the cap are counted.
 
     Clips are processed longest first: transcripts of similar length end up in the same
     batch (less padding in the decoder), and an out-of-memory error shows up immediately.
@@ -145,6 +159,11 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
     loader = DataLoader(AudioFeatures([rows[i] for i in order], processor.feature_extractor),
                         batch_size=batch_size, num_workers=num_workers)
     hyps, detected = [None] * len(rows), [None] * len(rows)
+    extra = FALLBACK if decoding == "fallback" else {}
+    cap = model.generation_config.max_length - PREFIX_TOKENS
+    eos = model.generation_config.eos_token_id
+    hit_cap = 0
+    torch.manual_seed(seed)
     id_to_lang = {v: k.strip("<|>") for k, v in model.generation_config.lang_to_id.items()}
     if device.type == "cuda":
         torch.cuda.synchronize()
@@ -158,7 +177,8 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
             else:
                 langs = [language] * len(idx)
             out = model.generate(input_features=feats, language=langs, task="transcribe",
-                                 num_beams=1, do_sample=False)
+                                 num_beams=1, do_sample=False, **extra)
+        hit_cap += int(((out != eos).sum(dim=1) >= cap).sum())
         texts = processor.tokenizer.batch_decode(out, skip_special_tokens=True)
         for j, text, lang in zip(idx.tolist(), texts, langs):
             hyps[order[j]] = text.strip()
@@ -168,7 +188,7 @@ def transcribe(model, processor, rows: list[dict], language: str | None, batch_s
     seconds = time.perf_counter() - start
     audio_seconds = sum(r["duration"] for r in rows)
     return {"hyps": hyps, "languages": detected, "seconds": seconds,
-            "rtf": seconds / audio_seconds}
+            "rtf": seconds / audio_seconds, "hit_length_cap": hit_cap}
 
 
 def script_mix(texts: list[str]) -> dict:
@@ -188,14 +208,14 @@ def environment() -> dict:
 
 
 def summary_table(results: dict) -> str:
-    lines = ["| test set | language | WER | CER | script-aware WER | official WER / T-WER | RTF |",
-             "|---|---|---|---|---|---|---|"]
+    lines = ["| test set | language | WER | CER | script-aware WER | official WER / T-WER | hit cap | RTF |",
+             "|---|---|---|---|---|---|---|---|"]
     for name, modes in results.items():
         for mode, m in modes.items():
             off = m.get("official")
             off_s = f"{off['official_wer']:.2f} / {off['official_t_wer']:.2f}" if off else "-"
             lines.append(f"| {name} | {mode} | {m['wer']:.2f} | {m['cer']:.2f} | "
-                         f"{m['script_aware_wer']:.2f} | {off_s} | {m['rtf']:.4f} |")
+                         f"{m['script_aware_wer']:.2f} | {off_s} | {m.get('hit_length_cap', '-')} | {m['rtf']:.4f} |")
     return "\n".join(lines)
 
 
@@ -206,6 +226,8 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--model", required=True, help="hub id or local folder")
     parser.add_argument("--sets", nargs="+", default=["mucs_test", "mucs_blind", "coshe"])
     parser.add_argument("--languages", nargs="+", default=["hi", "none"], help="'hi' and/or 'none' (auto-detect)")
+    parser.add_argument("--decoding", choices=["fallback", "greedy"], default="fallback",
+                        help="'fallback' (OpenAI's recipe, see FALLBACK) or plain greedy")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--max-samples", type=int, default=None, help="only for quick checks; never for reported numbers")
@@ -228,12 +250,15 @@ def main(argv: list[str] | None = None) -> dict:
     out_path = Path(args.out)
     if args.resume and out_path.exists():
         report = json.loads(out_path.read_text(encoding="utf-8"))
-        if report["model"] != args.model or report.get("max_samples") != args.max_samples:
+        if (report["model"] != args.model or report.get("max_samples") != args.max_samples
+                or report["decoding"]["strategy"] != args.decoding):
             raise ValueError(f"{out_path} was made with different settings; refusing to mix results")
     else:
         report = {"model": args.model, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   "environment": environment(),
-                  "decoding": {"strategy": "greedy", "num_beams": 1,
+                  "decoding": {"strategy": args.decoding, "num_beams": 1, "seed": cfg["seed"],
+                               **({k: list(v) if isinstance(v, tuple) else v for k, v in FALLBACK.items()}
+                                  if args.decoding == "fallback" else {}),
                                "max_length": model.generation_config.max_length,
                                "batch_size": args.batch_size, "dtype": str(model.dtype)},
                   "max_samples": args.max_samples, "results": {}, "predictions": {}}
@@ -255,7 +280,8 @@ def main(argv: list[str] | None = None) -> dict:
                 continue
             print(f"{name}: {len(rows)} clips, language={lang}", flush=True)
             run = transcribe(model, processor, rows, None if lang == "none" else lang,
-                             args.batch_size, num_workers=args.num_workers)
+                             args.batch_size, num_workers=args.num_workers,
+                             decoding=args.decoding, seed=cfg["seed"])
             m = score(refs, run["hyps"])
             m["forgiven_pairs"] = m["forgiven_pairs"][:50]  # the full list is reproducible from predictions
             if name == "mucs_blind":
@@ -263,11 +289,12 @@ def main(argv: list[str] | None = None) -> dict:
                                               processed / name / "hin2engwords.txt")
             m["detected_languages"] = dict(Counter(run["languages"]).most_common())
             m["hyp_script_mix"] = script_mix(run["hyps"])
+            m["hit_length_cap"] = run["hit_length_cap"]
             m["seconds"], m["rtf"] = round(run["seconds"], 2), run["rtf"]
             report["results"][name][lang] = m
             report["predictions"][name][lang] = {r["id"]: h for r, h in zip(rows, run["hyps"])}
             print(f"  WER {m['wer']:.2f}  CER {m['cer']:.2f}  script-aware WER {m['script_aware_wer']:.2f}"
-                  f"  ({m['seconds']:.0f} s)", flush=True)
+                  f"  hit length cap {m['hit_length_cap']}  ({m['seconds']:.0f} s)", flush=True)
             save()
     save()
     print("\n" + summary_table(report["results"]))

@@ -14,7 +14,12 @@ Checked on 2026-12-20. Statistics for the prepared splits are in [results/data_r
   `data.py` cuts each utterance out of its lecture.
 - **Things we noticed in the test transcripts:**
   - English words appear in both scripts: `impress`, `document` in Latin, but `ऑफिस`, `स्लाइड`, `फॉन्ट` in Devanagari.
-  - Segment times are whole seconds (0.0, 8.0, 21.0), so clip edges are coarse.
+  - Segment times are whole seconds (0.0, 8.0, 21.0), so clip edges are coarse: only 22 of the
+    3,136 test segments (and 24 of the 4,034 blind-test segments) have a fractional boundary.
+    A clip can therefore hold the start of the next sentence. Example: `656852_dNHXkqqVPqWYhzis_0019`
+    (120–124 s) is transcribed `एक नया gedit text editor window खुलेगा`, but with timestamps on, Whisper
+    also hears speech at 2–4 s, which is the start of utterance `_0020` (`सभी menus के साथ …`).
+    Such leaked words count as insertions for every system alike; they are part of the benchmark.
   - Punctuation inside numbers is dropped: LibreOffice "3.3.4" is written `334`.
   - There is one speaker id per recording (30 of each in the test set).
   - 4 of the 3,136 test utterances are longer than 30 s and are dropped (Whisper hears at most 30 s),
