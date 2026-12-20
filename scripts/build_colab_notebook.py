@@ -31,7 +31,15 @@ def run(*args):
         if proc.wait():
             raise subprocess.CalledProcessError(proc.returncode, args)
 
-run("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv")"""),
+import torch
+
+if not torch.cuda.is_available():
+    raise RuntimeError(
+        "PyTorch cannot access a GPU. In Colab, choose Runtime → Change runtime type "
+        "→ T4 GPU → Save, then reconnect and rerun this cell. "
+        "If a GPU is unavailable, wait for one before starting the baseline."
+    )
+print("GPU:", torch.cuda.get_device_name(0))"""),
 
 ("md", """## 1. Google Drive and the code"""),
 
@@ -64,12 +72,9 @@ run(sys.executable, "-m", "pip", "install", "-q", *packages)
 run(sys.executable, "-m", "pip", "install", "-q", "-e", ".")
 
 sys.path.insert(0, str(REPO / "src"))
-import torch
 from hinglish_whisper.evaluate import environment
 
-print(environment())
-if not torch.cuda.is_available():
-    raise RuntimeError("Switch the runtime to a T4 GPU before running the baseline.")"""),
+print(environment())"""),
 
 ("md", """## 2. Test data
 
